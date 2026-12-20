@@ -56,3 +56,73 @@ The synth is a single static file, so GitHub Pages hosts it for free over HTTPS,
 4. Every push to `main` redeploys automatically.
 
 If the repo name or username changes, update `SYNTH_URL` in the firmware and reflash.
+
+## Enclosure (concept, not yet modeled)
+
+A two-piece PLA box that snaps together. The **lid holds the sensor** behind an open window, and the **base holds the QT Py**. The USB cable exits through a hole split along the seam, so closing the box clamps the cable in place. There's no grommet and no glue.
+
+Side section:
+
+```
+             ╲  35° chamfer  ╱        ← open window, no cover; the chamfer keeps
+              ╲             ╱           the walls out of the sensor's view
+   ┌───────────╲───────────╱────────┐
+   │   ┌───────────────────────┐    │  ← lid: sensor board in a pocket under the top
+   │   │   VL53L5CX breakout   │    │
+   │   └──┬────────────────────┘    │
+   │      │ STEMMA QT cable         │    (folds as the lid opens)
+   ├┄┄┄┄┄┄│┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┤  ← seam: lid skirt snaps over the base lip
+ ══╪══╗   │                         │
+   │  ║ ┌─┴───────────┐             │  ← base: QT Py in a cradle
+   │  ╚═╡ QT Py RP2040│             │
+   │  ● └─────────────┘             │
+   └────────────────────────────────┘
+  ══  USB cable, clamped in the seam
+  ●   strain-relief post: the cable wraps around it before the plug,
+      so a yank pulls on the box, not on the USB-C port
+```
+
+Top view of the lid:
+
+```
+   ┌────────────────────────┐
+   │                        │
+   │        ┌──────┐        │
+   │        │ ▒▒▒▒ │        │  ← window right over the sensor chip
+   │        └──────┘        │
+   │                        │
+   └───────────◯────────────┘
+               ↑ cable exits through a hole split along the seam
+```
+
+### Key decisions
+
+- **Open window, no cover.** PLA blocks the sensor's infrared, and a clear cover reflects light back into the sensor, which then needs calibration. Make the window about 9 × 6 mm right at the sensor and chamfer it outward at 35°. The sensor sees a 45° cone (63° across the diagonal), so the chamfer keeps the box walls out of its view. Keep the sensor as close under the opening as you can. **Print the lid in matte black** so stray light inside the box doesn't bounce into the sensor.
+- **Split cable hole.** Each half has a semicircular notch about 0.4 mm smaller than the cable, so the cable is squeezed when the box closes. The USB-C plug never has to fit through the hole: plug the cable in first, then close the box around it.
+- **Strain relief.** The QT Py's USB-C port is surface-mounted and will tear off if someone yanks the cable. Inside the base, route the cable around a post, or through a short S-shaped channel, before the plug. Then a pull loads the box, not the port.
+- **A right-angle USB-C cable** makes the box shorter and the cable route simpler.
+- **Snap fit.** The lid has a skirt that overlaps a lip on the base, with two cantilever tabs on the long sides. PLA is brittle, so keep the tabs about 1.2 mm thick and 8–10 mm long with a 0.5 mm catch. Add a small pry slot so the box can be opened to reflash or recover the board, which needs the BOOT button.
+- **Four small rubber feet** keep it from sliding while you play.
+
+### Size (estimate, measure before modeling)
+
+| Part | Size |
+|---|---|
+| QT Py RP2040 | 21.8 × 17.8 mm |
+| VL53L5CX breakout | Depends on the brand. SparkFun's is 25.4 × 25.4 mm, so measure yours. |
+| Inside the box | about 30 × 30 mm floor, 16–18 mm tall |
+| Outside the box | about 36 × 36 × 22 mm with 2 mm walls |
+
+### Measure when the parts arrive
+
+- [ ] Sensor board width, length, mounting holes, and the chip's position on the board (the window must sit right over the chip)
+- [ ] Which side of the QT Py the STEMMA QT connector is on, and how much room the cable bend needs
+- [ ] USB cable diameter, and the plug's size and bend if it's a right-angle cable
+- [ ] With the board flashed and running, check where the box walls start to show up in the depth image. Hold a card at the planned window edge, and if the outer pixels read "near" with no hand present, the window or chamfer is too tight.
+
+### Print settings
+
+- PLA, 0.2 mm layers, 3 walls, no supports
+- Lid: print upside down (top face on the bed). The 35° chamfer prints without support.
+- Base: print open side up
+- Print a test ring of the cable notch first to tune the clamp fit
