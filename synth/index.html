@@ -69,6 +69,12 @@
     </select>
   </label>
   <label>Vol <input id="vol" type="range" min="0" max="100" value="70"></label>
+  <label title="Fast mode trades resolution for 4x the frame rate, which feels tighter for percussion">Sensor
+    <select id="res">
+      <option value="0">8×8 · 15 Hz</option>
+      <option value="1">4×4 · 60 Hz (fast)</option>
+    </select>
+  </label>
   <span id="source" class="pill">Simulated sensor</span>
 </header>
 <p id="nomidi"></p>
@@ -119,9 +125,14 @@ const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
  *                     0 = nothing / far, 127 = nearest               *
  *    ch 1, CC 20/21/22  blob X (0 left..127 right),                  *
  *                       Y (0 bottom..127 top), Z (0 none..127 near)  *
+ *    ch 16, CC 102    mode: 0 = 8x8 @ 15 Hz, 1 = 4x4 @ 60 Hz          *
+ *                     device → us: on change + every 500 ms          *
+ *                     us → device: switch mode                       *
  *    any note-on not on ch 2 plays the FM voice                      *
+ *  In fast mode each 4x4 zone arrives as a 2x2 block of the 64 CCs.  *
  * ------------------------------------------------------------------ */
-const PIXEL_CH = 2, BLOB_CH = 1, CC_X = 20, CC_Y = 21, CC_Z = 22;
+const PIXEL_CH = 2, BLOB_CH = 1, CC_X = 20, CC_Y = 21, CC_Z = 22, CONFIG_CH = 16, CC_MODE = 102;
+const MODES = [{ side: 8, hz: 15, label: "8×8 · 15 Hz" }, { side: 4, hz: 60, label: "4×4 · 60 Hz" }];
 
 const SCALES = {
   minpent:   [0, 3, 5, 7, 10],
@@ -164,7 +175,11 @@ const PATTERNS = PRESETS.map(p => {
 });
 
 /* ----------------------------- sensor ------------------------------ */
-const sensor = { pixels: new Float32Array(64), x: 64, y: 64, z: 0, source: "sim", lastMidi: 0, midiName: "" };
+const sensor = { pixels: new Float32Array(64), x: 64, y: 64, z: 0, source: "sim", lastMidi: 0, midiName: "",
+                 mode: null };  // mode as reported by the device; null until its first heartbeat
+// The mode the user picked (persisted). The device is told to switch when it reports something else.
+let wantMode = localStorage.getItem("depthfm.mode") === "1" ? 1 : 0;
+let lastSim = 0;
 const sim = { active: false, locked: false, gx: 3.5, gy: 3.5, near: 0.55 };
 
 // Same algorithm as the firmware: nearest region's weighted centroid.
@@ -183,6 +198,9 @@ function computeBlob(px) {
 
 // Fake depth frame: a hand blob plus a forearm reaching to the bottom edge.
 function simFrame() {
+  const m = MODES[wantMode], now = performance.now();
+  if (now - lastSim < 1000 / m.hz - 2) return;   // emulate the sensor's frame rate
+  lastSim = now;
   const px = sensor.pixels, z = sim.near;
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
     let v = 0;
@@ -194,6 +212,12 @@ function simFrame() {
       v = Math.max(hand, arm) * z * 127 + (Math.random() - 0.5) * 3;
     }
     px[r * 8 + c] = v < 10 ? 0 : Math.min(127, v);
+  }
+  if (m.side === 4) {   // emulate fast mode: each 2x2 block becomes one zone
+    for (let r = 0; r < 8; r += 2) for (let c = 0; c < 8; c += 2) {
+      const i = r * 8 + c, avg = (px[i] + px[i + 1] + px[i + 8] + px[i + 9]) / 4;
+      px[i] = px[i + 1] = px[i + 8] = px[i + 9] = avg;
+    }
   }
   const b = computeBlob(px);
   sensor.x = b.x; sensor.y = b.y; sensor.z = b.z;
@@ -208,6 +232,7 @@ function onMidi(e, name) {
     else if (ch === BLOB_CH && d1 === CC_X) sensor.x = d2;
     else if (ch === BLOB_CH && d1 === CC_Y) sensor.y = d2;
     else if (ch === BLOB_CH && d1 === CC_Z) sensor.z = d2;
+    else if (ch === CONFIG_CH && d1 === CC_MODE && d2 < MODES.length) { sensor.mode = d2; syncMode(); }
     else return;
     sensor.source = "midi"; sensor.lastMidi = performance.now(); sensor.midiName = name;
   } else if (type === 0x90 && d2 > 0 && ch !== PIXEL_CH && ctx) {
@@ -216,8 +241,19 @@ function onMidi(e, name) {
       { decay: p.decay + 0.15, ratio: 2, index: 2.5, detune: p.detune });
   }
 }
+let midiAccess = null, lastModeSend = -Infinity;
+function syncMode() {
+  $("res").value = wantMode;
+  if (sensor.mode === null || sensor.mode === wantMode || !midiAccess) return;
+  if (performance.now() - lastModeSend < 1000) return;   // don't spam a device that can't switch
+  lastModeSend = performance.now();
+  const outs = [...midiAccess.outputs.values()];
+  const mine = outs.filter(o => o.name === sensor.midiName);
+  for (const o of mine.length ? mine : outs) o.send([0xb0 | (CONFIG_CH - 1), CC_MODE, wantMode]);
+}
 if (navigator.requestMIDIAccess) {
   navigator.requestMIDIAccess().then(acc => {
+    midiAccess = acc;
     const bind = () => { for (const inp of acc.inputs.values()) inp.onmidimessage = e => onMidi(e, inp.name); };
     bind(); acc.onstatechange = bind;
   }).catch(() => noMidi("MIDI access was blocked. Allow MIDI for this site (the icon in the address bar) and reload to use the Depth FM controller."));
@@ -383,6 +419,11 @@ function scheduler() {
 setInterval(scheduler, 25);
 
 /* ------------------------------- UI -------------------------------- */
+$("res").value = wantMode;
+$("res").onchange = e => {
+  wantMode = +e.target.value; localStorage.setItem("depthfm.mode", wantMode);
+  lastModeSend = -Infinity; syncMode();
+};
 for (let i = 0; i < 12; i++) $("root").add(new Option(NOTE_NAMES[i], i, i === 9, i === 9)); // default A
 $("bpm").oninput = e => { bpm = +e.target.value; $("bpmv").textContent = bpm; setDelayTime(); };
 $("vol").oninput = e => { if (master) master.gain.setTargetAtTime(e.target.value / 100, ctx.currentTime, 0.03); };
@@ -490,14 +531,15 @@ function updateReadouts() {
   $("mDrive").textContent = Math.round(p.drive * 100) + "%";
   $("mPat").textContent = `${patIdx + 1}/${PATTERNS.length} ${PATTERNS[patIdx].name}`;
   const src = $("source"), midi = sensor.source === "midi";
-  src.textContent = midi ? `MIDI: ${sensor.midiName}` : "Simulated sensor";
+  const shown = MODES[midi && sensor.mode !== null ? sensor.mode : wantMode].label;
+  src.textContent = midi ? `MIDI: ${sensor.midiName} · ${shown}` : `Simulated sensor · ${shown}`;
   src.classList.toggle("midi", midi);
 }
 
 function frame() {
   if (sensor.source === "midi" && performance.now() - sensor.lastMidi > 1500) sensor.source = "sim";
   if (sensor.source === "sim") simFrame();
-  const a = 0.18;
+  const a = MODES[wantMode].side === 4 ? 0.35 : 0.18;   // lighter UI smoothing in fast mode
   sm.x += (sensor.x - sm.x) * a; sm.y += (sensor.y - sm.y) * a; sm.z += (sensor.z - sm.z) * a;
   updatePattern(); applyAudioParams();
   if (ctx) while (stepQueue.length && stepQueue[0].t <= ctx.currentTime) shownStep = stepQueue.shift().s;

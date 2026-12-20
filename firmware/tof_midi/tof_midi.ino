@@ -9,7 +9,11 @@
 // MIDI contract (the browser synth in ../../synth expects exactly this):
 //   ch 2, CC 0..63     pixel nearness, row-major, row 0 = top, 0 = nothing, 127 = nearest
 //   ch 1, CC 20/21/22  blob X (0 left..127 right), Y (0 bottom..127 top), Z (0 none..127 near)
-// Only changed values are sent, so a still scene produces almost no traffic.
+//   ch 16, CC 102      mode: 0 = 8x8 @ 15 Hz, 1 = fast 4x4 @ 60 Hz
+//                      device → host: sent on every change and every 500 ms as a heartbeat
+//                      host → device: switches the mode
+// Pixels are always sent as 64 CCs. In fast mode each 4x4 zone fills a 2x2 block of the 8x8 grid,
+// so receivers don't need to know the mode. Only changed values are sent.
 
 #include <Wire.h>
 #include <Adafruit_TinyUSB.h>
@@ -27,10 +31,17 @@ const uint8_t  BLOB_CH    = 1;
 const uint8_t  CC_X = 20, CC_Y = 21, CC_Z = 22;
 const uint16_t NEAR_MM    = 60;    // this close or closer → 127
 const uint16_t FAR_MM     = 600;   // farther than this → 0 (ignored)
-const uint8_t  RANGING_HZ = 15;    // 15 Hz is the VL53L5CX maximum in 8x8 mode
+const uint8_t  CONFIG_CH  = 16;
+const uint8_t  CC_MODE    = 102;   // CC 102-119 are undefined in the MIDI spec, so free to use
+const uint8_t  BOOT_MODE  = 0;     // 0 = 8x8 @ 15 Hz, 1 = 4x4 @ 60 Hz (the synth can switch it live)
+const uint32_t HEARTBEAT_MS = 500;
 const bool     FLIP_X     = true;  // ST's zone order is mirrored; flip to taste for your mounting
 const bool     FLIP_Y     = false;
-const float    SMOOTH     = 0.4;   // blob smoothing: 0 = raw, 0.9 = very smooth/laggy
+const float    SMOOTH_MS  = 75;    // blob smoothing time constant: 0 = raw, higher = smoother/laggier.
+                                   // Time-based, so it feels the same at 15 Hz and 60 Hz.
+
+struct Mode { uint8_t side; uint8_t hz; };
+const Mode MODES[2] = { {8, 15}, {4, 60} };   // each is the VL53L5CX maximum for that resolution
 
 // ---------------- globals ----------------
 Adafruit_USBD_MIDI usb_midi;
@@ -41,6 +52,24 @@ VL53L5CX_ResultsData results;
 uint8_t lastPix[64];
 uint8_t lastX = 255, lastY = 255, lastZ = 255;
 float sx = 64, sy = 64, sz = 0;
+uint8_t mode = BOOT_MODE, wantMode = BOOT_MODE;
+uint32_t lastFrameMs = 0, lastBeatMs = 0;
+
+static void onControlChange(byte ch, byte cc, byte v) {
+  if (ch == CONFIG_CH && cc == CC_MODE && v < 2) wantMode = v;   // applied in loop(), outside the MIDI callback
+}
+
+static bool applyMode(uint8_t m) {
+  imager.stopRanging();
+  bool ok = imager.setResolution(MODES[m].side * MODES[m].side) &&
+            imager.setRangingFrequency(MODES[m].hz);
+  imager.startRanging();
+  if (ok) mode = m;
+  Serial.printf("Mode %ux%u @ %u Hz %s\n", MODES[m].side, MODES[m].side, MODES[m].hz, ok ? "on" : "FAILED");
+  MIDI.sendControlChange(CC_MODE, mode, CONFIG_CH);
+  lastBeatMs = millis();
+  return ok;
+}
 
 static void sendIfChanged(uint8_t ch, uint8_t cc, uint8_t v, uint8_t &last) {
   if (v != last) { MIDI.sendControlChange(cc, v, ch); last = v; }
@@ -62,6 +91,7 @@ void setup() {
   usb_midi.setStringDescriptor("ToF MIDI");
   MIDI.begin(MIDI_CHANNEL_OMNI);
   MIDI.turnThruOff();
+  MIDI.setHandleControlChange(onControlChange);
   landing::begin(SYNTH_URL);
   // re-enumerate so the host sees the MIDI + drive interfaces if USB came up before setup()
   if (TinyUSBDevice.mounted()) { TinyUSBDevice.detach(); delay(10); TinyUSBDevice.attach(); }
@@ -80,22 +110,30 @@ void setup() {
     Serial.println("Sensor not found — check the STEMMA QT cable.");
     while (true) delay(1000);
   }
-  imager.setResolution(8 * 8);
-  imager.setRangingFrequency(RANGING_HZ);
+  imager.setResolution(MODES[mode].side * MODES[mode].side);
+  imager.setRangingFrequency(MODES[mode].hz);
   imager.startRanging();
   Serial.println("Ranging.");
 }
 
 void loop() {
-  MIDI.read();  // drain host → device messages
+  while (MIDI.read()) {}  // host → device messages (mode changes)
+  if (wantMode != mode) { if (!applyMode(wantMode)) wantMode = mode; }
+  if (millis() - lastBeatMs >= HEARTBEAT_MS) {
+    MIDI.sendControlChange(CC_MODE, mode, CONFIG_CH);   // heartbeat: tells the synth we're alive, and the mode
+    lastBeatMs = millis();
+  }
   if (!imager.isDataReady() || !imager.getRangingData(&results)) return;
 
-  // 1) pixels, re-oriented to row 0 = top, col 0 = left
+  // 1) pixels, re-oriented to row 0 = top, col 0 = left, always as an 8x8 grid
+  const int n = MODES[mode].side, k = 8 / n;   // k = how many 8x8 cells one zone covers per side
   uint8_t px[64];
-  for (int r = 0; r < 8; r++) {
-    for (int c = 0; c < 8; c++) {
-      int dr = FLIP_Y ? 7 - r : r, dc = FLIP_X ? 7 - c : c;
-      px[dr * 8 + dc] = nearness(r * 8 + c);
+  for (int r = 0; r < n; r++) {
+    for (int c = 0; c < n; c++) {
+      int dr = FLIP_Y ? n - 1 - r : r, dc = FLIP_X ? n - 1 - c : c;
+      uint8_t v = nearness(r * n + c);
+      for (int i = 0; i < k; i++)
+        for (int j = 0; j < k; j++) px[(dr * k + i) * 8 + dc * k + j] = v;
     }
   }
   for (int i = 0; i < 64; i++) sendIfChanged(PIXEL_CH, i, px[i], lastPix[i]);
@@ -103,6 +141,10 @@ void loop() {
   // 2) blob: weighted centroid of pixels within 20% of the nearest one
   uint8_t maxV = 0;
   for (int i = 0; i < 64; i++) if (px[i] > maxV) maxV = px[i];
+  uint32_t now = millis();
+  float dt = lastFrameMs ? (float)(now - lastFrameMs) : 1000.0f / MODES[mode].hz;
+  lastFrameMs = now;
+  float keep = SMOOTH_MS > 0 ? expf(-dt / SMOOTH_MS) : 0;   // share of the old value kept this frame
   float z = 0;
   if (maxV >= 20) {
     float th = maxV * 0.8f, wx = 0, wy = 0, w = 0;
@@ -111,11 +153,11 @@ void loop() {
       if (k > 0) { wx += (i % 8) * k; wy += (i / 8) * k; w += k; }
     }
     float x = wx / w / 7.0f * 127.0f, y = (1.0f - wy / w / 7.0f) * 127.0f;
-    sx = sx * SMOOTH + x * (1 - SMOOTH);
-    sy = sy * SMOOTH + y * (1 - SMOOTH);
+    sx = sx * keep + x * (1 - keep);
+    sy = sy * keep + y * (1 - keep);
     z = maxV;
   }
-  sz = sz * SMOOTH + z * (1 - SMOOTH);   // X/Y hold their last value when the hand leaves
+  sz = sz * keep + z * (1 - keep);   // X/Y hold their last value when the hand leaves
 
   sendIfChanged(BLOB_CH, CC_X, (uint8_t)(sx + 0.5f), lastX);
   sendIfChanged(BLOB_CH, CC_Y, (uint8_t)(sy + 0.5f), lastY);

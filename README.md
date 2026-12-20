@@ -21,6 +21,8 @@ Without hardware, the depth grid acts as a simulated sensor: hover to move the h
 | Z (closeness) | Euclidean pattern preset (closer = busier) |
 | Pixels | "Scan" melody: each step plays the nearest pixel in the current column |
 
+**Sensor** in the header picks between 8×8 at 15 Hz (more detail) and 4×4 at 60 Hz (fast mode: coarser, but four times the frame rate, so it feels tighter for percussion). The choice is remembered, and the synth tells the controller to switch, so no button is needed. It also applies to the simulated sensor, so you can hear the difference without hardware.
+
 When the controller sends MIDI, it takes over automatically. Any MIDI keyboard's notes also play the FM voice.
 
 ## Firmware (`firmware/tof_midi/tof_midi.ino`)
@@ -33,7 +35,16 @@ Hardware: an Adafruit QT Py RP2040, a VL53L5CX breakout, and a STEMMA QT cable.
 4. It also shows up as a small read-only drive named **DEPTH FM** with one file, `Open Depth FM.html`, which redirects to `SYNTH_URL`. If you host the synth somewhere else, change `SYNTH_URL` in `tof_midi.ino`. The drive is built in `landing_drive.h`. On macOS, unplugging shows a "disk not ejected properly" notice. It's harmless, because the drive is read-only.
 5. If left and right are reversed, change `FLIP_X` and `FLIP_Y`. To adjust the active range, change `NEAR_MM` and `FAR_MM`.
 
-MIDI contract: on channel 2, CC 0–63 carry pixel nearness (row 0 is the top row, 127 is nearest). On channel 1, CC 20, 21 and 22 carry blob X, Y and Z.
+To change the mode the board starts in, set `BOOT_MODE`. The synth switches it live anyway.
+
+MIDI contract:
+
+| Channel | CC | Direction | Meaning |
+|---|---|---|---|
+| 2 | 0–63 | device → host | Pixel nearness, row 0 = top, 127 = nearest. In fast mode each 4×4 zone fills a 2×2 block, so it's always 64 values. |
+| 1 | 20 / 21 / 22 | device → host | Blob X, Y, Z |
+| 16 | 102 | device → host | Current mode (0 = 8×8 @ 15 Hz, 1 = 4×4 @ 60 Hz). Sent on every change and every 500 ms as a heartbeat. |
+| 16 | 102 | host → device | Switch mode |
 
 ## Hosting (GitHub Pages)
 
