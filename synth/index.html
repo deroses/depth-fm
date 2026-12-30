@@ -258,7 +258,10 @@ if (navigator.requestMIDIAccess) {
     bind(); acc.onstatechange = bind;
   }).catch(() => noMidi("MIDI access was blocked. Allow MIDI for this site (the icon in the address bar) and reload to use the Depth FM controller."));
 } else {
-  noMidi("This browser can't read MIDI devices, so the Depth FM controller won't work here. Open this page in Chrome or Edge. The simulated sensor below still works.");
+  const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  noMidi(iOS
+    ? "iPhone and iPad browsers can't read MIDI devices (Apple doesn't allow it, even in Chrome), so the Depth FM controller won't work here. Use a computer with Chrome or Edge, or an Android phone with Chrome. The simulated sensor below still works."
+    : "This browser can't read MIDI devices, so the Depth FM controller won't work here. Open this page in Chrome or Edge. The simulated sensor below still works.");
 }
 function noMidi(msg) { const el = document.getElementById("nomidi"); el.textContent = msg; el.style.display = "block"; }
 
@@ -304,8 +307,10 @@ function allocVoice() {
 }
 
 function initAudio() {
+  // iOS mutes web audio when the silent switch is on; "playback" makes it behave like a music app.
+  if (navigator.audioSession) navigator.audioSession.type = "playback";
   ctx = new AudioContext({ latencyHint: "interactive" });
-  master = ctx.createGain(); master.gain.value = $("vol").value / 100;
+  master = ctx.createGain(); master.gain.value = volGain();
   const comp = ctx.createDynamicsCompressor();
   comp.threshold.value = -16; comp.ratio.value = 4; comp.attack.value = 0.005; comp.release.value = 0.15;
   analyser = ctx.createAnalyser(); analyser.fftSize = 1024;
@@ -356,11 +361,11 @@ let patIdx = 0;
 function params() {
   const x = sm.x / 127, y = sm.y / 127;
   return {
-    decay: 0.06 + x * x * 1.3,         // X → envelope decay
-    delayWet: x * 0.55,                // X → delay amount
-    delayFb: 0.12 + x * 0.6,
-    detune: y * 32,                    // Y → detune (cents, ± per carrier)
-    drive: y,                          // Y → distortion
+    decay: 0.06 + x * x * 0.8,         // X → envelope decay
+    delayWet: x * 0.4,                 // X → delay amount
+    delayFb: 0.12 + x * 0.38,
+    detune: y * 22,                    // Y → detune (cents, ± per carrier)
+    drive: y * y * 0.6,                // Y → distortion: gentle most of the way, grit near the top
   };
 }
 function updatePattern() {
@@ -372,9 +377,9 @@ function applyAudioParams() {
   const p = params(), t = ctx.currentTime;
   send.gain.setTargetAtTime(p.delayWet, t, 0.05);
   fb.gain.setTargetAtTime(p.delayFb, t, 0.05);
-  preG.gain.setTargetAtTime(1 + p.drive * 9, t, 0.05);
-  wetG.gain.setTargetAtTime(p.drive * 0.55, t, 0.05);
-  dryG.gain.setTargetAtTime(1 - p.drive * 0.75, t, 0.05);
+  preG.gain.setTargetAtTime(1 + p.drive * 6, t, 0.05);
+  wetG.gain.setTargetAtTime(p.drive * 0.5, t, 0.05);
+  dryG.gain.setTargetAtTime(1 - p.drive * 0.6, t, 0.05);
 }
 
 /* ---------------------------- sequencer ---------------------------- */
@@ -386,17 +391,18 @@ function scaleNote(deg, base) {
   return base + sc[deg % sc.length] + 12 * Math.floor(deg / sc.length);
 }
 
+const HAND_Z = 10;   // below this the sensor sees no hand: drums keep going, synth voices rest
 function scheduleStep(s, t) {
-  const pat = PATTERNS[patIdx], p = params(), root = +$("root").value;
+  const pat = PATTERNS[patIdx], p = params(), root = +$("root").value, hand = sm.z >= HAND_Z;
   const on = key => pat[key][s % pat[key].length];
   if (on("kick")) kick(t, 0.95);
   if (on("hat")) hat(t, s % 4 === 2 ? 1 : 0.6, 0.03 + p.decay * 0.06);
-  if (on("bass")) {
+  if (on("bass") && hand) {
     const iv = [0, 0, 7, 12, 0, 10][bassHits++ % 6];
     allocVoice().play(t, mtof(36 + root + iv), 0.9,
       { decay: Math.min(0.12 + p.decay * 0.8, 0.9), ratio: 1, index: 1.6, detune: p.detune * 0.3 });
   }
-  if (on("scan")) {
+  if (on("scan") && hand) {
     // Read the depth image like a step sequencer: column = step, pitch = row of nearest pixel.
     const col = s % 8; let best = -1, bv = 25;
     for (let r = 0; r < 8; r++) { const v = sensor.pixels[r * 8 + col]; if (v > bv) { bv = v; best = r; } }
@@ -426,7 +432,9 @@ $("res").onchange = e => {
 };
 for (let i = 0; i < 12; i++) $("root").add(new Option(NOTE_NAMES[i], i, i === 9, i === 9)); // default A
 $("bpm").oninput = e => { bpm = +e.target.value; $("bpmv").textContent = bpm; setDelayTime(); };
-$("vol").oninput = e => { if (master) master.gain.setTargetAtTime(e.target.value / 100, ctx.currentTime, 0.03); };
+// Hearing is logarithmic, so a linear slider is far too loud at the low end. Cubed ≈ a 60 dB range.
+function volGain() { return Math.pow($("vol").value / 100, 3); }
+$("vol").oninput = () => { if (master) master.gain.setTargetAtTime(volGain(), ctx.currentTime, 0.03); };
 $("start").onclick = async () => {
   if (!ctx) initAudio();
   if (running) { running = false; await ctx.suspend(); }

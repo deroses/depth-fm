@@ -1,8 +1,10 @@
 // tof_midi.ino — VL53L5CX 8x8 ToF sensor → class-compliant USB MIDI controller
 //
-// Board:   Adafruit QT Py RP2040 (Earle Philhower "Raspberry Pi Pico/RP2040" core)
+// Board:   Seeed XIAO RP2040 or Adafruit QT Py RP2040
+//          (Earle Philhower "Raspberry Pi Pico/RP2040" core)
 //          Tools → USB Stack → "Adafruit TinyUSB"
-// Sensor:  any VL53L5CX breakout on the STEMMA QT / Qwiic port
+// Sensor:  any VL53L5CX breakout. QT Py: STEMMA QT / Qwiic port.
+//          XIAO: SDA → D8, SCL → D10, power → 3V3, GND → GND (all on the same side as 3V3/GND)
 // Libs:    "SparkFun VL53L5CX Arduino Library", "MIDI Library" (FortySevenEffects),
 //          "Adafruit TinyUSB Library" (bundled with the core)
 //
@@ -13,7 +15,7 @@
 //                      device → host: sent on every change and every 500 ms as a heartbeat
 //                      host → device: switches the mode
 // Pixels are always sent as 64 CCs. In fast mode each 4x4 zone fills a 2x2 block of the 8x8 grid,
-// so receivers don't need to know the mode. Only changed values are sent.
+// so receivers don't need to know the mode. Only changed values are sent, plus a slow rolling refresh.
 
 #include <Wire.h>
 #include <Adafruit_TinyUSB.h>
@@ -29,6 +31,7 @@ const char     SYNTH_URL[] = "https://deroses.github.io/depth-fm/synth/";
 const uint8_t  PIXEL_CH   = 2;
 const uint8_t  BLOB_CH    = 1;
 const uint8_t  CC_X = 20, CC_Y = 21, CC_Z = 22;
+const uint16_t IGNORE_MM  = 25;    // closer than this is ignored: reflections off the case window, not a hand
 const uint16_t NEAR_MM    = 60;    // this close or closer → 127
 const uint16_t FAR_MM     = 600;   // farther than this → 0 (ignored)
 const uint8_t  CONFIG_CH  = 16;
@@ -42,6 +45,17 @@ const float    SMOOTH_MS  = 75;    // blob smoothing time constant: 0 = raw, hig
 
 struct Mode { uint8_t side; uint8_t hz; };
 const Mode MODES[2] = { {8, 15}, {4, 60} };   // each is the VL53L5CX maximum for that resolution
+
+// Sensor I2C bus and pins, per board
+#if defined(ARDUINO_SEEED_XIAO_RP2040)
+  // On the XIAO, Wire is the RP2040's I2C1. D8 = GP2 (I2C1 SDA), D10 = GP3 (I2C1 SCL): same side of
+  // the board as 3V3/GND, so all four wires go on one edge. (D4/D5 = GP6/GP7 would also work.)
+  #define TOF_WIRE Wire
+  const uint8_t TOF_SDA = 2, TOF_SCL = 3;
+#else
+  #define TOF_WIRE Wire1           // QT Py RP2040's STEMMA QT port is the second I2C bus
+  const uint8_t TOF_SDA = 22, TOF_SCL = 23;
+#endif
 
 // ---------------- globals ----------------
 Adafruit_USBD_MIDI usb_midi;
@@ -66,13 +80,26 @@ static bool applyMode(uint8_t m) {
   imager.startRanging();
   if (ok) mode = m;
   Serial.printf("Mode %ux%u @ %u Hz %s\n", MODES[m].side, MODES[m].side, MODES[m].hz, ok ? "on" : "FAILED");
-  MIDI.sendControlChange(CC_MODE, mode, CONFIG_CH);
+  sendCC(CONFIG_CH, CC_MODE, mode);
   lastBeatMs = millis();
   return ok;
 }
 
+// Write one CC straight into the USB MIDI buffer and report whether it fit. MIDI.sendControlChange
+// drops messages silently when the buffer is full, which happens when a hand enters or leaves and
+// dozens of pixels change in one frame; those pixels then stayed stale in the synth.
+static bool sendCC(uint8_t ch, uint8_t cc, uint8_t v) {
+  const uint8_t pkt[4] = { 0x0B, (uint8_t)(0xB0 | (ch - 1)), cc, v };  // cable 0, CIN 0xB = control change
+  for (int tries = 0; tries < 8; tries++) {
+    if (tud_midi_n_packet_write(0, pkt)) return true;
+    if (!TinyUSBDevice.mounted()) return false;
+    TinyUSBDevice.task();       // let the host drain the buffer, then retry
+    delayMicroseconds(250);
+  }
+  return false;                 // still full: the caller keeps the old value and retries next frame
+}
 static void sendIfChanged(uint8_t ch, uint8_t cc, uint8_t v, uint8_t &last) {
-  if (v != last) { MIDI.sendControlChange(cc, v, ch); last = v; }
+  if (v != last && sendCC(ch, cc, v)) last = v;
 }
 
 static uint8_t nearness(int i) {
@@ -80,6 +107,7 @@ static uint8_t nearness(int i) {
   uint8_t st = results.target_status[i];
   if (st != 5 && st != 9) return 0;                 // 5/9 = valid range per ST UM2884
   int16_t d = results.distance_mm[i];
+  if (d < IGNORE_MM) return 0;
   if (d <= NEAR_MM) return 127;
   if (d >= FAR_MM) return 0;
   return (uint8_t)(127L * (FAR_MM - d) / (FAR_MM - NEAR_MM));
@@ -99,15 +127,14 @@ void setup() {
   Serial.begin(115200);
   memset(lastPix, 255, sizeof lastPix);
 
-  // QT Py RP2040's STEMMA QT port is the second I2C bus (SDA1=GP22, SCL1=GP23)
-  Wire1.setSDA(22);
-  Wire1.setSCL(23);
-  Wire1.begin();
-  Wire1.setClock(1000000);   // 1 MHz makes the ~86 KB sensor firmware upload take ~1-2 s
+  TOF_WIRE.setSDA(TOF_SDA);
+  TOF_WIRE.setSCL(TOF_SCL);
+  TOF_WIRE.begin();
+  TOF_WIRE.setClock(1000000);   // 1 MHz makes the ~86 KB sensor firmware upload take ~1-2 s
 
   Serial.println("Uploading VL53L5CX firmware...");
-  if (!imager.begin(0x29, Wire1)) {
-    Serial.println("Sensor not found — check the STEMMA QT cable.");
+  if (!imager.begin(0x29, TOF_WIRE)) {
+    Serial.println("Sensor not found — check the sensor wiring.");
     while (true) delay(1000);
   }
   imager.setResolution(MODES[mode].side * MODES[mode].side);
@@ -120,7 +147,8 @@ void loop() {
   while (MIDI.read()) {}  // host → device messages (mode changes)
   if (wantMode != mode) { if (!applyMode(wantMode)) wantMode = mode; }
   if (millis() - lastBeatMs >= HEARTBEAT_MS) {
-    MIDI.sendControlChange(CC_MODE, mode, CONFIG_CH);   // heartbeat: tells the synth we're alive, and the mode
+    sendCC(CONFIG_CH, CC_MODE, mode);   // heartbeat: tells the synth we're alive, and the mode
+    lastX = lastY = lastZ = 255;        // and resend the hand position next frame
     lastBeatMs = millis();
   }
   if (!imager.isDataReady() || !imager.getRangingData(&results)) return;
@@ -136,6 +164,11 @@ void loop() {
         for (int j = 0; j < k; j++) px[(dr * k + i) * 8 + dc * k + j] = v;
     }
   }
+  // Resend 4 pixels every frame even if unchanged, so the whole grid refreshes about once a second:
+  // a page loaded mid-session, or any message the host missed, catches up on its own.
+  static uint8_t refreshAt = 0;
+  for (int k = 0; k < 4; k++) lastPix[(refreshAt + k) % 64] = 255;
+  refreshAt = (refreshAt + 4) % 64;
   for (int i = 0; i < 64; i++) sendIfChanged(PIXEL_CH, i, px[i], lastPix[i]);
 
   // 2) blob: weighted centroid of pixels within 20% of the nearest one

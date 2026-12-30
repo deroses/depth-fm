@@ -1,128 +1,148 @@
 # Depth FM
 
-An 8x8 time-of-flight sensor used as a USB MIDI controller, driving a browser FM synth with Euclidean rhythms.
+Wave your hand over a small box and it plays music. An 8×8 time-of-flight depth sensor works as a USB MIDI controller, and a synth in the browser turns your hand's position into FM tones and Euclidean rhythms.
 
-## Synth (`synth/index.html`)
+**Try it without hardware:** open <https://deroses.github.io/depth-fm/synth/> in Chrome, click **Start audio**, and move the mouse over the depth grid (scroll to change how close the "hand" is). A simulated sensor stands in for the real one.
 
-**For players:** plug in the controller, open the **DEPTH FM** drive that appears, and double-click **Open Depth FM.html**. It opens the hosted synth at <https://deroses.github.io/depth-fm/synth/>. Use Chrome or Edge, because Safari can't read MIDI devices.
+![Depth FM enclosure](enclosure/enclosure.png)
 
-**For local development:** Web MIDI only works on `https://` or `localhost` pages, so serve the folder rather than opening the file directly:
+## Parts
+
+| Part | Notes |
+|---|---|
+| [Seeed Studio XIAO RP2040](https://www.seeedstudio.com/XIAO-RP2040-v1-0-p-5026.html) | The microcontroller |
+| [SparkFun Qwiic Mini ToF Imager, VL53L5CX](https://www.sparkfun.com/sparkfun-qwiic-mini-tof-imager-vl53l5cx.html) (SEN-19013) | The 8×8 depth sensor. The enclosure is made for this exact board. |
+| USB-C cable with a **right-angle plug and a flat cable section** | The flat section is what the enclosure clamps. The slot fits a cable about 5.5 × 1.8 mm, and it can be resized (see [Adjusting the enclosure](#adjusting-the-enclosure)). |
+| 3D-printed lid and base | [`enclosure/lid.stl`](enclosure/lid.stl), [`enclosure/base.stl`](enclosure/base.stl), PLA |
+| 4 rubber feet, 8 mm (optional) | Stick-on, so it doesn't slide on the desk |
+
+You also need a soldering iron for the header pins, and either the iron or a dab of hot glue to fix the sensor in the lid.
+
+## Build
+
+### 1. Wire the sensor
+
+Connect four wires, going by the labels printed on the boards. All four XIAO pins are on the same edge, so you only need to solder one side of it.
+
+| Sensor | XIAO |
+|---|---|
+| 3V3 | **3V3** (not 5V) |
+| GND | GND |
+| SDA | **D8** |
+| SCL | **D10** |
+
+The sensor's INT and RST pins stay unconnected. Keep the wires short, because the sensor's I2C bus runs at 1 MHz.
+
+### 2. Flash the firmware
+
+With [arduino-cli](https://arduino.github.io/arduino-cli/) and the board plugged in:
 
 ```sh
-cd synth && python3 -m http.server 8000   # then open http://localhost:8000 in Chrome
+arduino-cli config add board_manager.additional_urls https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+arduino-cli core update-index && arduino-cli core install rp2040:rp2040
+arduino-cli lib install "SparkFun VL53L5CX Arduino Library" "MIDI Library"
+arduino-cli board list    # find the XIAO's port
+arduino-cli compile --upload -b rp2040:rp2040:seeed_xiao_rp2040:usbstack=tinyusb -p <port> firmware/tof_midi
 ```
 
-Without hardware, the depth grid acts as a simulated sensor: hover to move the hand, scroll to change its distance, and click to freeze it.
+Or in Arduino IDE:
+1. Add the [Earle Philhower RP2040 core](https://github.com/earlephilhower/arduino-pico).
+2. Install the two libraries above.
+3. Select **Seeed XIAO RP2040** and set **Tools → USB Stack → Adafruit TinyUSB**.
+4. Upload `firmware/tof_midi/tof_midi.ino`.
+
+Once flashed, the board shows up as a MIDI device called **ToF MIDI**, and as a small read-only drive called **DEPTH FM**.
+
+### 3. Print and assemble the enclosure
+
+Print in PLA with 0.2 mm layers, 3 walls and no supports. The lid prints top face down, and the STL is already oriented that way. Matte black is best for the lid, because it reflects less stray light into the sensor. The base prints open side up.
+
+1. Peel the protective film off the sensor chip.
+2. Press the sensor into the lid, **chip side toward the window**, with the two pegs through its mounting holes. The pegs stick out 2.5 mm: melt the tips flat with a soldering iron, or add a dab of hot glue, so the board can't lift.
+3. Push the XIAO and the wires into the base.
+4. Lay the flat part of the USB cable in the slot at the end of the base, and snap the lid on. The lid clamps the cable, so a tug on it doesn't pull on the USB port. To open the box, lever a coin in the notch at the other end.
+5. Optional: stick rubber feet into the recesses underneath.
+
+## Play
+
+1. Plug in the box, open the **DEPTH FM** drive, and double-click **Open Depth FM.html**. It opens the synth.
+2. Use **Chrome or Edge** on a computer, and allow MIDI access when asked. Safari can't read MIDI devices, and neither can any browser on iPhone or iPad. Chrome on Android should work with the box plugged into the phone, but this hasn't been tested.
+3. Click **Start audio** and hold a hand 6–60 cm above the box.
 
 | Hand | Controls |
-|------|----------|
-| X | envelope decay, delay amount and feedback |
-| Y | carrier detune, distortion drive |
-| Z (closeness) | Euclidean pattern preset (closer = busier) |
-| Pixels | "Scan" melody: each step plays the nearest pixel in the current column |
+|---|---|
+| Left / right | Envelope decay, delay amount and feedback |
+| Up / down | Carrier detune, distortion drive |
+| Closeness | Rhythm pattern: closer is busier |
+| Shape | "Scan" melody: each step plays the nearest point in one column of the grid |
 
-**Sensor** in the header picks between 8×8 at 15 Hz (more detail) and 4×4 at 60 Hz (fast mode: coarser, but four times the frame rate, so it feels tighter for percussion). The choice is remembered, and the synth tells the controller to switch, so no button is needed. It also applies to the simulated sensor, so you can hear the difference without hardware.
+The **Sensor** menu switches between 8×8 at 15 Hz (more detail) and 4×4 at 60 Hz (coarser, but four times as responsive, which suits percussion). The synth remembers the choice and switches the sensor itself. Any MIDI keyboard you plug in also plays the FM voice.
 
-When the controller sends MIDI, it takes over automatically. Any MIDI keyboard's notes also play the FM voice.
+## Troubleshooting
 
-## Firmware (`firmware/tof_midi/tof_midi.ino`)
+| Problem | Fix |
+|---|---|
+| The drive appears, but the grid ignores your hand | The board didn't find the sensor. The drive appears either way. Unplug, check the wiring (SDA and SCL swapped is the usual cause) and the solder joints, and plug back in. The board only looks for the sensor when it starts up. |
+| The top-right label says "Simulated sensor" | Chrome hasn't been allowed to use MIDI. Click the icon in the address bar, allow MIDI, and reload. |
+| It works but drops out | Shorten the wires, or change `TOF_WIRE.setClock(1000000)` to `400000` in the firmware and reflash. |
+| Left/right or up/down is reversed | Change `FLIP_X` or `FLIP_Y` in the firmware and reflash. |
+| The edge of the grid stays lit with no hand | Something within 60 cm is in view, such as a shelf or lamp. Aim away from it, or lower `FAR_MM` in the firmware. |
+| macOS says the disk wasn't ejected properly | Harmless: the drive is read-only. |
 
-Hardware: an Adafruit QT Py RP2040, a VL53L5CX breakout, and a STEMMA QT cable.
+## Reference
 
-1. In Arduino IDE, add the Earle Philhower RP2040 core. Select **Adafruit QT Py RP2040**, then set **Tools → USB Stack → Adafruit TinyUSB**.
-2. Install the libraries **SparkFun VL53L5CX Arduino Library** and **MIDI Library** (FortySevenEffects).
-3. Flash the board. It shows up as the MIDI device "ToF MIDI".
-4. It also shows up as a small read-only drive named **DEPTH FM** with one file, `Open Depth FM.html`, which redirects to `SYNTH_URL`. If you host the synth somewhere else, change `SYNTH_URL` in `tof_midi.ino`. The drive is built in `landing_drive.h`. On macOS, unplugging shows a "disk not ejected properly" notice. It's harmless, because the drive is read-only.
-5. If left and right are reversed, change `FLIP_X` and `FLIP_Y`. To adjust the active range, change `NEAR_MM` and `FAR_MM`.
+### Firmware settings
 
-To change the mode the board starts in, set `BOOT_MODE`. The synth switches it live anyway.
+These are at the top of [`firmware/tof_midi/tof_midi.ino`](firmware/tof_midi/tof_midi.ino):
 
-MIDI contract:
+| Setting | What it does |
+|---|---|
+| `NEAR_MM`, `FAR_MM` | Active range (default 60–600 mm) |
+| `IGNORE_MM` | Anything closer is ignored (default 25 mm), so reflections off the case window don't count as a hand |
+| `FLIP_X`, `FLIP_Y` | Mirror the grid to match how the sensor is mounted |
+| `BOOT_MODE` | Start in 8×8 (0) or 4×4 fast mode (1). The synth can switch it anyway. |
+| `SMOOTH_MS` | Smoothing of the hand position: higher is steadier but laggier |
+| `SYNTH_URL` | The page that the drive's file opens |
+
+The firmware also supports the Adafruit QT Py RP2040, with the sensor on its STEMMA QT port. Select that board when flashing.
+
+### MIDI messages
+
+Any software can use the controller, not just this synth.
 
 | Channel | CC | Direction | Meaning |
 |---|---|---|---|
-| 2 | 0–63 | device → host | Pixel nearness, row 0 = top, 127 = nearest. In fast mode each 4×4 zone fills a 2×2 block, so it's always 64 values. |
-| 1 | 20 / 21 / 22 | device → host | Blob X, Y, Z |
-| 16 | 102 | device → host | Current mode (0 = 8×8 @ 15 Hz, 1 = 4×4 @ 60 Hz). Sent on every change and every 500 ms as a heartbeat. |
+| 2 | 0–63 | device → host | Nearness of each pixel, row by row from the top. 0 is nothing, 127 is nearest. In fast mode each 4×4 zone fills a 2×2 block, so there are always 64 values. |
+| 1 | 20 / 21 / 22 | device → host | Hand X (0 = left), Y (0 = bottom), Z (0 = none, 127 = near) |
+| 16 | 102 | device → host | Current mode (0 = 8×8 @ 15 Hz, 1 = 4×4 @ 60 Hz), sent on change and every 500 ms |
 | 16 | 102 | host → device | Switch mode |
 
-## Hosting (GitHub Pages)
+Only changed values are sent, plus a rolling refresh that resends every pixel about once a second, so a page opened mid-session catches up.
 
-The synth is a single static file, so GitHub Pages hosts it for free over HTTPS, which Web MIDI requires.
+### Adjusting the enclosure
 
-1. Create a **public** repository named `depth-fm` and push this folder to it. Free Pages requires a public repo.
-2. On GitHub, open the repo's **Settings → Pages**. Under **Source**, choose **Deploy from a branch**, then select `main` and `/ (root)`, and save.
-3. After about a minute the site is live at `https://deroses.github.io/depth-fm/`, and the synth is at `…/depth-fm/synth/`.
-4. Every push to `main` redeploys automatically.
+All settings are at the top of [`enclosure/depthfm_box.scad`](enclosure/depthfm_box.scad). Edit one, then re-export with [OpenSCAD](https://openscad.org):
 
-If the repo name or username changes, update `SYNTH_URL` in the firmware and reflash.
-
-## Enclosure (concept, not yet modeled)
-
-A two-piece PLA box that snaps together. The **lid holds the sensor** behind an open window, and the **base holds the QT Py**. The USB cable exits through a hole split along the seam, so closing the box clamps the cable in place. There's no grommet and no glue.
-
-Side section:
-
-```
-             ╲  35° chamfer  ╱        ← open window, no cover; the chamfer keeps
-              ╲             ╱           the walls out of the sensor's view
-   ┌───────────╲───────────╱────────┐
-   │   ┌───────────────────────┐    │  ← lid: sensor board in a pocket under the top
-   │   │   VL53L5CX breakout   │    │
-   │   └──┬────────────────────┘    │
-   │      │ STEMMA QT cable         │    (folds as the lid opens)
-   ├┄┄┄┄┄┄│┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┤  ← seam: lid skirt snaps over the base lip
- ══╪══╗   │                         │
-   │  ║ ┌─┴───────────┐             │  ← base: QT Py in a cradle
-   │  ╚═╡ QT Py RP2040│             │
-   │  ● └─────────────┘             │
-   └────────────────────────────────┘
-  ══  USB cable, clamped in the seam
-  ●   strain-relief post: the cable wraps around it before the plug,
-      so a yank pulls on the box, not on the USB-C port
+```sh
+cd enclosure
+openscad -D 'part="lid"'  -o lid.stl  depthfm_box.scad
+openscad -D 'part="base"' -o base.stl depthfm_box.scad
 ```
 
-Top view of the lid:
-
-```
-   ┌────────────────────────┐
-   │                        │
-   │        ┌──────┐        │
-   │        │ ▒▒▒▒ │        │  ← window right over the sensor chip
-   │        └──────┘        │
-   │                        │
-   └───────────◯────────────┘
-               ↑ cable exits through a hole split along the seam
-```
-
-### Key decisions
-
-- **Open window, no cover.** PLA blocks the sensor's infrared, and a clear cover reflects light back into the sensor, which then needs calibration. Make the window about 9 × 6 mm right at the sensor and chamfer it outward at 35°. The sensor sees a 45° cone (63° across the diagonal), so the chamfer keeps the box walls out of its view. Keep the sensor as close under the opening as you can. **Print the lid in matte black** so stray light inside the box doesn't bounce into the sensor.
-- **Split cable hole.** Each half has a semicircular notch about 0.4 mm smaller than the cable, so the cable is squeezed when the box closes. The USB-C plug never has to fit through the hole: plug the cable in first, then close the box around it.
-- **Strain relief.** The QT Py's USB-C port is surface-mounted and will tear off if someone yanks the cable. Inside the base, route the cable around a post, or through a short S-shaped channel, before the plug. Then a pull loads the box, not the port.
-- **A right-angle USB-C cable** makes the box shorter and the cable route simpler.
-- **Snap fit.** The lid has a skirt that overlaps a lip on the base, with two cantilever tabs on the long sides. PLA is brittle, so keep the tabs about 1.2 mm thick and 8–10 mm long with a 0.5 mm catch. Add a small pry slot so the box can be opened to reflash or recover the board, which needs the BOOT button.
-- **Four small rubber feet** keep it from sliding while you play.
-
-### Size (estimate, measure before modeling)
-
-| Part | Size |
+| If | Change |
 |---|---|
-| QT Py RP2040 | 21.8 × 17.8 mm |
-| VL53L5CX breakout | Depends on the brand. SparkFun's is 25.4 × 25.4 mm, so measure yours. |
-| Inside the box | about 30 × 30 mm floor, 16–18 mm tall |
-| Outside the box | about 36 × 36 × 22 mm with 2 mm walls |
+| The lid won't close over the cable, or the cable slides freely | `flat_t` (cable thickness, default 1.8 mm), or `clamp_bite` (how hard the lid squeezes it) |
+| The cable is wider than the slot | `flat_w` (default 5.5 mm) |
+| The lid is too tight or too loose | `fit` (clearance per side, default 0.1 mm), or `bead` (snap strength, default 0.55 mm) |
+| You need more room inside | `base_extra` (makes only the base taller; the lid stays the same) |
+| The sensor pegs are too tight or too loose | `peg_d` (default 3.0 mm, for 3.3 mm holes) |
 
-### Measure when the parts arrive
+### Developing the synth
 
-- [ ] Sensor board width, length, mounting holes, and the chip's position on the board (the window must sit right over the chip)
-- [ ] Which side of the QT Py the STEMMA QT connector is on, and how much room the cable bend needs
-- [ ] USB cable diameter, and the plug's size and bend if it's a right-angle cable
-- [ ] With the board flashed and running, check where the box walls start to show up in the depth image. Hold a card at the planned window edge, and if the outer pixels read "near" with no hand present, the window or chamfer is too tight.
+The synth is a single file, [`synth/index.html`](synth/index.html). Web MIDI only works on `https://` or `localhost` pages, so serve it rather than opening the file directly:
 
-### Print settings
+```sh
+cd synth && python3 -m http.server 8000   # then open http://localhost:8000
+```
 
-- PLA, 0.2 mm layers, 3 walls, no supports
-- Lid: print upside down (top face on the bed). The 35° chamfer prints without support.
-- Base: print open side up
-- Print a test ring of the cable notch first to tune the clamp fit
+The hosted copy is served by GitHub Pages from this repo's `main` branch, and it updates on every push. If you host it somewhere else, point `SYNTH_URL` in the firmware at the new address and reflash.
